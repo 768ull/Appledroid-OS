@@ -793,7 +793,7 @@ class AppledroidShellView @JvmOverloads constructor(
             centerLabel(canvas, apps[i].title, centers[col], top + 76f, 10.5f,
                 if (darkMode) c("#E7EFFB") else c("#354967"))
         }
-        centerLabel(canvas, "Segure e arraste para organizar • Deslize para baixo para fechar",196f,805f,9f,
+        centerLabel(canvas, "Segure para mover • Arraste até Favoritos ou sobre outro app para criar pasta",196f,805f,8.5f,
             if (darkMode) c("#91A9CC") else c("#687E9E"))
     }
 
@@ -924,7 +924,6 @@ class AppledroidShellView @JvmOverloads constructor(
             ShellScreen.SETTINGS -> drawSettings(canvas)
             ShellScreen.ABOUT -> drawAbout(canvas)
         }
-        canvas.restoreToCount(saved)
         drawNavigation(canvas)
         if (draggingAction != null) {
             val app=appFor(draggingAction)
@@ -934,6 +933,7 @@ class AppledroidShellView @JvmOverloads constructor(
                     if (darkMode) Color.WHITE else c("#243B5B"),true)
             }
         }
+        canvas.restoreToCount(saved)
     }
 
     private fun openSystemSettings(action: String) {
