@@ -227,7 +227,7 @@ class AppledroidShellView @JvmOverloads constructor(
         }
         val input = EditText(context).apply {
             hint = "Digite o nome de um aplicativo"
-            singleLine = true
+            setSingleLine(true)
             inputType = android.text.InputType.TYPE_CLASS_TEXT
             imeOptions = EditorInfo.IME_ACTION_SEARCH
         }
