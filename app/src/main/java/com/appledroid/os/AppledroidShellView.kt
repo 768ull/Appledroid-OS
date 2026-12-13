@@ -14,17 +14,30 @@ import android.net.Uri
 import android.provider.CalendarContract
 import android.provider.MediaStore
 import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
 import android.widget.Toast
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.ArrayAdapter
+import android.view.inputmethod.InputMethodManager
+import android.view.inputmethod.EditorInfo
+import android.content.SharedPreferences
+import org.json.JSONArray
+import org.json.JSONObject
+import android.graphics.PointF
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.min
 
-private enum class ShellScreen { HOME, DRAWER, CONTROL, SETTINGS, ABOUT }
+private enum class ShellScreen { HOME, DRAWER, FAVORITES, FOLDER, CONTROL, SETTINGS, ABOUT }
+private data class ShellFolder(val id: String, var name: String, val actions: MutableList<String>, var x: Float, var top: Float)
 private data class ShellApp(
     val title: String, val symbol: String, val startColor: Int,
     val endColor: Int, val action: String
@@ -44,6 +57,22 @@ class AppledroidShellView @JvmOverloads constructor(
     private var darkMode = true
     private var focusMode = false
     private var brightness = 0.82f
+    private val preferences: SharedPreferences = context.getSharedPreferences("appledroid_launcher", Context.MODE_PRIVATE)
+    private val homePositions = linkedMapOf(
+        "phone" to PointF(62f, 428f), "messages" to PointF(152f, 428f),
+        "photos" to PointF(241f, 428f), "camera" to PointF(331f, 428f),
+        "music" to PointF(62f, 541f), "files" to PointF(152f, 541f),
+        "settings" to PointF(241f, 541f), "browser" to PointF(331f, 541f)
+    )
+    private val folders = mutableListOf<ShellFolder>()
+    private val favorites = linkedSetOf("phone", "messages", "photos", "camera")
+    private var openFolderId: String? = null
+    private var pressedAction: String? = null
+    private var pressedFolderId: String? = null
+    private var pressedSource: ShellScreen? = null
+    private var draggingAction: String? = null
+    private var dragX = 0f
+    private var dragY = 0f
 
     private val apps = listOf(
         ShellApp("Telefone", "✆", Color.rgb(30,196,132), Color.rgb(14,126,112), "phone"),
@@ -59,6 +88,8 @@ class AppledroidShellView @JvmOverloads constructor(
     )
     private val dateFormatter = SimpleDateFormat("EEEE, d 'de' MMMM", Locale("pt", "BR"))
     private val timeFormatter = SimpleDateFormat("HH:mm", Locale("pt", "BR"))
+
+    init { loadLayout() }
 
     private fun c(hex: String) = Color.parseColor(hex)
 
@@ -128,6 +159,284 @@ class AppledroidShellView @JvmOverloads constructor(
         ink.strokeCap = Paint.Cap.ROUND
         canvas.drawLine(x+5f, y+5f, x+11f, y+11f, ink)
         ink.style = Paint.Style.FILL
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
+    private fun appFor(action: String?): ShellApp? = apps.firstOrNull { it.action == action }
+
+    private fun loadLayout() {
+        favorites.clear()
+        favorites.addAll(preferences.getStringSet("favorites", setOf("phone","messages","photos","camera")) ?: emptySet())
+        try {
+            val root = JSONObject(preferences.getString("layout", "{}") ?: "{}")
+            val positions = root.optJSONObject("positions") ?: JSONObject()
+            val iterator = positions.keys()
+            while (iterator.hasNext()) {
+                val action = iterator.next()
+                val point = positions.optJSONArray(action) ?: continue
+                if (point.length() >= 2 && appFor(action) != null)
+                    homePositions[action] = PointF(point.optDouble(0).toFloat(), point.optDouble(1).toFloat())
+            }
+            val savedFolders = root.optJSONArray("folders") ?: JSONArray()
+            folders.clear()
+            for (i in 0 until savedFolders.length()) {
+                val item = savedFolders.optJSONObject(i) ?: continue
+                val actionArray = item.optJSONArray("actions") ?: JSONArray()
+                val actions = mutableListOf<String>()
+                for (j in 0 until actionArray.length()) {
+                    val action = actionArray.optString(j)
+                    if (appFor(action) != null) actions.add(action)
+                }
+                if (actions.isNotEmpty()) folders.add(ShellFolder(
+                    item.optString("id", "folder_" + i),
+                    item.optString("name", "Pasta"),
+                    actions,
+                    item.optDouble("x", 196.0).toFloat(),
+                    item.optDouble("top", 570.0).toFloat()
+                ))
+            }
+            folders.forEach { folder -> folder.actions.forEach { homePositions.remove(it) } }
+        } catch (_: Exception) {
+            // Use the standard starting layout when preferences are unreadable.
+        }
+    }
+
+    private fun saveLayout() {
+        val root = JSONObject()
+        val positions = JSONObject()
+        homePositions.forEach { (action, point) ->
+            positions.put(action, JSONArray().put(point.x).put(point.y))
+        }
+        root.put("positions", positions)
+        val savedFolders = JSONArray()
+        folders.forEach { folder ->
+            val actions = JSONArray()
+            folder.actions.forEach { actions.put(it) }
+            savedFolders.put(JSONObject().put("id", folder.id).put("name", folder.name)
+                .put("actions", actions).put("x", folder.x).put("top", folder.top))
+        }
+        root.put("folders", savedFolders)
+        preferences.edit().putString("layout", root.toString())
+            .putStringSet("favorites", HashSet(favorites)).apply()
+    }
+
+    private fun showAppSearch() {
+        val column = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(8))
+        }
+        val input = EditText(context).apply {
+            hint = "Digite o nome de um aplicativo"
+            singleLine = true
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+        }
+        val results = ListView(context)
+        val rows = mutableListOf<String>()
+        val adapter = ArrayAdapter(context, android.R.layout.simple_list_item_1, rows)
+        results.adapter = adapter
+        column.addView(input, LinearLayout.LayoutParams(-1, dp(52)))
+        column.addView(results, LinearLayout.LayoutParams(-1, dp(260)))
+        val dialog = android.app.AlertDialog.Builder(context)
+            .setTitle("Buscar aplicativos").setView(column)
+            .setNegativeButton("Fechar", null).create()
+
+        fun refresh(query: String) {
+            val matches = apps.filter { it.title.contains(query.trim(), true) || it.action.contains(query.trim(), true) }
+            rows.clear()
+            rows.addAll(matches.map { it.title })
+            adapter.notifyDataSetChanged()
+        }
+        refresh("")
+        input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { refresh(s?.toString().orEmpty()) }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+        results.setOnItemClickListener { _, _, position, _ ->
+            val app = apps.firstOrNull { it.title == rows.getOrNull(position) }
+            dialog.dismiss()
+            if (app != null) launch(app)
+        }
+        input.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_SEARCH && rows.isNotEmpty()) {
+                val app = apps.firstOrNull { it.title == rows.first() }
+                dialog.dismiss()
+                if (app != null) launch(app)
+                true
+            } else false
+        }
+        dialog.setOnShowListener {
+            input.requestFocus()
+            input.post { (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+                ?.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT) }
+        }
+        dialog.show()
+    }
+
+    private fun drawNavigation(canvas: Canvas) {
+        rounded(canvas, 22f, 828f, 371f, 871f, 22f,
+            if (darkMode) c("#D91A2947") else c("#DCEAF5FF"),
+            if (darkMode) c("#42FFFFFF") else c("#B7FFFFFF"), 1f)
+        val fg = if (darkMode) c("#EDF5FF") else c("#314763")
+        ink.color = fg
+        ink.style = Paint.Style.STROKE
+        ink.strokeWidth = 2.7f
+        ink.strokeCap = Paint.Cap.ROUND
+        ink.strokeJoin = Paint.Join.ROUND
+        val back = android.graphics.Path().apply {
+            moveTo(103f,842f); lineTo(94f,850f); lineTo(103f,858f)
+            moveTo(95f,850f); lineTo(111f,850f)
+        }
+        canvas.drawPath(back, ink)
+        canvas.drawRoundRect(184f,841f,208f,859f,6f,6f,ink)
+        ink.style = Paint.Style.FILL
+        val star = android.graphics.Path().apply {
+            moveTo(299f,839f); lineTo(302.5f,846f); lineTo(310f,847f)
+            lineTo(304.5f,852f); lineTo(306f,860f); lineTo(299f,856f)
+            lineTo(292f,860f); lineTo(293.5f,852f); lineTo(288f,847f)
+            lineTo(295.5f,846f); close()
+        }
+        canvas.drawPath(star, ink)
+        ink.style = Paint.Style.FILL
+    }
+
+    private fun drawFolderIcon(canvas: Canvas, folder: ShellFolder) {
+        val x = folder.x
+        val top = folder.top
+        rounded(canvas,x-29f,top,x+29f,top+58f,17f,
+            if (darkMode) c("#344D72") else c("#B8D3F3"),
+            if (darkMode) c("#72FFFFFF") else c("#A0FFFFFF"),1f)
+        folder.actions.take(4).forEachIndexed { i, action ->
+            val app = appFor(action) ?: return@forEachIndexed
+            val cx = x + if (i%2==0) -11f else 11f
+            val cy = top + if (i<2) 18f else 40f
+            rounded(canvas,cx-8f,cy-8f,cx+8f,cy+8f,5f,app.startColor)
+        }
+        centerLabel(canvas,folder.name,x,top+76f,10f,if (darkMode) c("#E7EFFB") else c("#354967"))
+    }
+
+    private fun drawFavorites(canvas: Canvas) {
+        drawBackdrop(canvas)
+        drawStatus(canvas)
+        label(canvas,"Favoritos",24f,82f,27f,if (darkMode) Color.WHITE else c("#17213B"),true)
+        label(canvas,"Seus aplicativos favoritos em um só lugar",25f,107f,11f,
+            if (darkMode) c("#AFC3E2") else c("#607694"))
+        val selected = apps.filter { favorites.contains(it.action) }
+        val centers = floatArrayOf(62f,152f,241f,331f)
+        selected.forEachIndexed { index, app ->
+            val row=index/4; val col=index%4; val top=174f+row*125f
+            drawAppIcon(canvas,app,centers[col],top,58f)
+            centerLabel(canvas,app.title,centers[col],top+76f,10.5f,
+                if (darkMode) c("#E7EFFB") else c("#354967"))
+        }
+        if (selected.isEmpty()) {
+            centerLabel(canvas,"Nenhum favorito ainda",196f,260f,14f,
+                if (darkMode) c("#C5D6F0") else c("#52698C"))
+            centerLabel(canvas,"Segure um aplicativo na Biblioteca para adicionar.",196f,287f,10f,
+                if (darkMode) c("#91A9CC") else c("#687E9E"))
+        }
+        centerLabel(canvas,"Deslize para baixo para fechar",196f,805f,10f,
+            if (darkMode) c("#91A9CC") else c("#687E9E"))
+    }
+
+    private fun drawFolderScreen(canvas: Canvas) {
+        drawBackdrop(canvas)
+        drawStatus(canvas)
+        val folder = folders.firstOrNull { it.id == openFolderId }
+        label(canvas,"‹",24f,82f,32f,if (darkMode) Color.WHITE else c("#17213B"))
+        label(canvas,folder?.name ?: "Pasta",65f,80f,25f,
+            if (darkMode) Color.WHITE else c("#17213B"),true)
+        val centers=floatArrayOf(62f,152f,241f,331f)
+        folder?.actions?.forEachIndexed { index, action ->
+            val app=appFor(action) ?: return@forEachIndexed
+            val top=170f+(index/4)*126f
+            drawAppIcon(canvas,app,centers[index%4],top,58f)
+            centerLabel(canvas,app.title,centers[index%4],top+76f,10.5f,
+                if (darkMode) c("#E7EFFB") else c("#354967"))
+        }
+        centerLabel(canvas,"Toque em um aplicativo para abrir",196f,804f,10f,
+            if (darkMode) c("#91A9CC") else c("#687E9E"))
+    }
+
+    private fun hitHomeAction(x: Float,y: Float): String? =
+        homePositions.entries.firstOrNull { (_,p) ->
+            x in (p.x-37f)..(p.x+37f) && y in (p.y-8f)..(p.y+86f)
+        }?.key
+
+    private fun hitHomeFolder(x: Float,y: Float): String? =
+        folders.firstOrNull { f -> x in (f.x-38f)..(f.x+38f) && y in (f.top-8f)..(f.top+86f) }?.id
+
+    private fun hitDrawerAction(x: Float,y: Float): String? {
+        if (y !in 205f..610f) return null
+        val row=((y-205f)/132f).toInt().coerceIn(0,2)
+        val col=when { x<107f->0; x<196f->1; x<286f->2; else->3 }
+        val app=apps.getOrNull(row*4+col) ?: return null
+        return if (y<=217f+row*132f+90f) app.action else null
+    }
+
+    private fun hitFavoriteAction(x: Float,y: Float): String? {
+        val selected=apps.filter { favorites.contains(it.action) }
+        if (y !in 165f..700f) return null
+        val row=((y-165f)/125f).toInt().coerceAtLeast(0)
+        val col=when { x<107f->0; x<196f->1; x<286f->2; else->3 }
+        return selected.getOrNull(row*4+col)?.action
+    }
+
+    private fun createFolder(first: String,second: String,x: Float,top: Float) {
+        homePositions.remove(first)
+        homePositions.remove(second)
+        val folder=ShellFolder("folder_"+System.currentTimeMillis(),"Pasta",
+            mutableListOf(first,second),x.coerceIn(48f,345f),top.coerceIn(410f,710f))
+        folders.add(folder)
+        saveLayout()
+        val nameInput=EditText(context).apply { setText(folder.name); setSelection(text.length); hint="Nome da pasta" }
+        android.app.AlertDialog.Builder(context).setTitle("Nome da pasta").setView(nameInput)
+            .setPositiveButton("Salvar") { _, _ ->
+                folder.name=nameInput.text.toString().trim().ifBlank { "Pasta" }
+                saveLayout(); invalidate()
+            }.setNegativeButton("Depois",null).show()
+    }
+
+    private fun addToFavorites(action: String) {
+        favorites.add(action)
+        saveLayout()
+        Toast.makeText(context,"Adicionado aos Favoritos",Toast.LENGTH_SHORT).show()
+    }
+
+    private fun dropDraggedAction(action: String,x: Float,y: Float,source: ShellScreen?) {
+        if (source==ShellScreen.DRAWER && y>=828f && x>=250f) { addToFavorites(action); return }
+        if (y !in 390f..815f) return
+        val targetFolderId=hitHomeFolder(x,y)
+        if (targetFolderId!=null) {
+            val folder=folders.firstOrNull { it.id==targetFolderId }
+            if (folder!=null && !folder.actions.contains(action)) {
+                folder.actions.add(action); homePositions.remove(action); saveLayout()
+            }
+            return
+        }
+        val targetAction=hitHomeAction(x,y)
+        if (targetAction!=null && targetAction!=action) {
+            createFolder(targetAction,action,x,y.coerceAtMost(700f)); return
+        }
+        homePositions[action]=PointF(x.coerceIn(48f,345f),(y-12f).coerceIn(410f,710f))
+        saveLayout()
+    }
+
+    private fun openScreenBack() {
+        when (screen) {
+            ShellScreen.HOME -> Unit
+            ShellScreen.FOLDER -> { screen=ShellScreen.HOME; openFolderId=null }
+            ShellScreen.ABOUT -> screen=ShellScreen.SETTINGS
+            else -> screen=ShellScreen.HOME
+        }
+        invalidate()
+    }
+
+    private fun navigationTap(x: Float) {
+        when { x<145f -> openScreenBack(); x<245f -> {screen=ShellScreen.HOME;openFolderId=null}
+            else -> screen=if (screen==ShellScreen.FAVORITES) ShellScreen.HOME else ShellScreen.FAVORITES }
+        invalidate()
     }
 
     private fun drawStatus(canvas: Canvas) {
@@ -437,15 +746,14 @@ class AppledroidShellView @JvmOverloads constructor(
         label(canvas, "BIBLIOTECA", 369f, 404f, 9f,
             if (darkMode) c("#9BB9E3") else c("#60789D"), true, Paint.Align.RIGHT)
 
-        val centers = floatArrayOf(62f, 152f, 241f, 331f)
-        for (i in 0..7) {
-            val row = i / 4
-            val col = i % 4
-            val top = if (row == 0) 428f else 541f
-            drawAppIcon(canvas, apps[i], centers[col], top, 55f)
-            centerLabel(canvas, apps[i].title, centers[col], top + 73f, 10.5f,
+        homePositions.forEach { (action, point) ->
+            val app=appFor(action) ?: return@forEach
+            drawAppIcon(canvas,app,point.x,point.y,55f)
+            centerLabel(canvas,app.title,point.x,point.y+73f,10.5f,
                 if (darkMode) c("#E7EFFB") else c("#354967"))
+            if (favorites.contains(action)) centerLabel(canvas,"★",point.x+21f,point.y+9f,10f,c("#FFE08A"),true)
         }
+        folders.forEach { drawFolderIcon(canvas,it) }
 
         rounded(canvas, 20f, 660f, 373f, 710f, 18f,
             if (darkMode) c("#25FFFFFF") else c("#D5FFFFFF"),
@@ -460,8 +768,7 @@ class AppledroidShellView @JvmOverloads constructor(
         val dockApps = listOf(apps[0], apps[2], apps[7], apps[6])
         val dockX = floatArrayOf(72f, 155f, 238f, 321f)
         for (i in dockApps.indices) drawAppIcon(canvas, dockApps[i], dockX[i], 748f, 53f)
-        rounded(canvas, 164f, 846f, 229f, 850f, 3f,
-            if (darkMode) c("#8FFFFFFF") else c("#66728A"))
+        // The three-button system navigation is drawn above the app.
     }
 
     private fun drawDrawer(canvas: Canvas) {
@@ -486,7 +793,7 @@ class AppledroidShellView @JvmOverloads constructor(
             centerLabel(canvas, apps[i].title, centers[col], top + 76f, 10.5f,
                 if (darkMode) c("#E7EFFB") else c("#354967"))
         }
-        centerLabel(canvas, "Toque em um app para abrir", 196f, 814f, 10f,
+        centerLabel(canvas, "Segure e arraste para organizar • Deslize para baixo para fechar",196f,805f,9f,
             if (darkMode) c("#91A9CC") else c("#687E9E"))
     }
 
@@ -611,11 +918,22 @@ class AppledroidShellView @JvmOverloads constructor(
         when (screen) {
             ShellScreen.HOME -> drawHome(canvas)
             ShellScreen.DRAWER -> drawDrawer(canvas)
+            ShellScreen.FAVORITES -> drawFavorites(canvas)
+            ShellScreen.FOLDER -> drawFolderScreen(canvas)
             ShellScreen.CONTROL -> drawControl(canvas)
             ShellScreen.SETTINGS -> drawSettings(canvas)
             ShellScreen.ABOUT -> drawAbout(canvas)
         }
         canvas.restoreToCount(saved)
+        drawNavigation(canvas)
+        if (draggingAction != null) {
+            val app=appFor(draggingAction)
+            if (app!=null) {
+                drawAppIcon(canvas,app,dragX,dragY-28f,59f)
+                centerLabel(canvas,"Solte sobre outro app para criar uma pasta",196f,790f,9f,
+                    if (darkMode) Color.WHITE else c("#243B5B"),true)
+            }
+        }
     }
 
     private fun openSystemSettings(action: String) {
@@ -666,48 +984,24 @@ class AppledroidShellView @JvmOverloads constructor(
         host.window.attributes = params
     }
 
-    private fun homeTap(x: Float, y: Float) {
-        if (y in 280f..365f) {
-            screen = ShellScreen.CONTROL
-        } else if (y in 650f..720f) {
-            screen = ShellScreen.DRAWER
-        } else if (y in 420f..660f) {
-            val row = if (y < 540f) 0 else 1
-            val col = when {
-                x < 107f -> 0
-                x < 196f -> 1
-                x < 286f -> 2
-                else -> 3
-            }
-            launch(apps[row * 4 + col])
-        } else if (y in 730f..840f) {
-            val dockApp = when {
-                x < 112f -> apps[0]
-                x < 196f -> apps[2]
-                x < 280f -> apps[7]
-                else -> apps[6]
-            }
-            launch(dockApp)
+    private fun homeTap(x: Float,y: Float) {
+        if (y in 280f..365f) screen=ShellScreen.CONTROL
+        else if (y in 650f..720f) showAppSearch()
+        else if (y in 420f..815f) {
+            val folderId=hitHomeFolder(x,y)
+            if (folderId!=null) { openFolderId=folderId; screen=ShellScreen.FOLDER }
+            else hitHomeAction(x,y)?.let { appFor(it)?.let { app -> launch(app) } }
+        } else if (y in 730f..825f) {
+            val dock=listOf("phone","photos","browser","settings")
+            val index=when {x<112f->0;x<196f->1;x<280f->2;else->3}
+            appFor(dock[index])?.let { launch(it) }
         }
         invalidate()
     }
 
-    private fun drawerTap(x: Float, y: Float) {
-        if (y < 180f) {
-            screen = ShellScreen.HOME
-        } else if (y in 205f..610f) {
-            val row = ((y - 205f) / 132f).toInt().coerceIn(0, 2)
-            val col = when {
-                x < 107f -> 0
-                x < 196f -> 1
-                x < 286f -> 2
-                else -> 3
-            }
-            val index = row * 4 + col
-            if (index in apps.indices) launch(apps[index])
-        } else {
-            screen = ShellScreen.HOME
-        }
+    private fun drawerTap(x: Float,y: Float) {
+        if (y in 120f..180f) showAppSearch()
+        else hitDrawerAction(x,y)?.let { appFor(it)?.let { app -> launch(app) } }
         invalidate()
     }
 
@@ -740,56 +1034,100 @@ class AppledroidShellView @JvmOverloads constructor(
     }
 
     fun handleBack(): Boolean {
-        if (screen == ShellScreen.HOME) return false
-        screen = if (screen == ShellScreen.ABOUT) ShellScreen.SETTINGS else ShellScreen.HOME
-        invalidate()
+        if (screen==ShellScreen.HOME) return false
+        openScreenBack()
         return true
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        val x=(event.x-offsetX)/designScale
+        val y=(event.y-offsetY)/designScale
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                downX = event.x
-                downY = event.y
+                downX=x; downY=y; pressedSource=screen
+                pressedAction=when(screen) {
+                    ShellScreen.HOME -> hitHomeAction(x,y)
+                    ShellScreen.DRAWER -> hitDrawerAction(x,y)
+                    ShellScreen.FAVORITES -> hitFavoriteAction(x,y)
+                    ShellScreen.FOLDER -> {
+                        val folder=folders.firstOrNull { it.id==openFolderId }
+                        if (folder!=null && y in 165f..700f) {
+                            val row=((y-165f)/126f).toInt().coerceAtLeast(0)
+                            val col=when {x<107f->0;x<196f->1;x<286f->2;else->3}
+                            folder.actions.getOrNull(row*4+col)
+                        } else null
+                    }
+                    else -> null
+                }
+                pressedFolderId=if(screen==ShellScreen.HOME) hitHomeFolder(x,y) else null
+                draggingAction=null; dragX=x; dragY=y
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val candidate=pressedAction
+                if (candidate!=null && draggingAction==null &&
+                    event.eventTime-event.downTime>=420L &&
+                    (kotlin.math.abs(x-downX)>7f || kotlin.math.abs(y-downY)>7f)) {
+                    draggingAction=candidate
+                    dragX=x; dragY=y
+                } else if (draggingAction!=null) {
+                    dragX=x; dragY=y
+                }
+                if (draggingAction!=null) invalidate()
                 return true
             }
             MotionEvent.ACTION_UP -> {
-                val dx = event.x - downX
-                val dy = event.y - downY
-                val x = (event.x - offsetX) / designScale
-                val y = (event.y - offsetY) / designScale
-                when (screen) {
+                val dx=x-downX; val dy=y-downY
+                val dragged=draggingAction
+                if (y>=828f && kotlin.math.abs(dy)<50f && dragged==null) {
+                    navigationTap(x); resetGesture(); return true
+                }
+                if (dragged!=null) {
+                    dropDraggedAction(dragged,x,y,pressedSource)
+                    resetGesture(); invalidate(); return true
+                }
+                when(screen) {
                     ShellScreen.HOME -> {
-                        if (downY < 85f * designScale + offsetY && dy > 70f * designScale) {
-                            screen = ShellScreen.CONTROL
-                            invalidate()
-                        } else if (downY > height - 135f * designScale && dy < -65f * designScale) {
-                            screen = ShellScreen.DRAWER
-                            invalidate()
-                        } else if (abs(dx) < 30f && abs(dy) < 30f) homeTap(x, y)
+                        if (downY>720f && dy< -48f) screen=ShellScreen.DRAWER
+                        else if (kotlin.math.abs(dx)<25f && kotlin.math.abs(dy)<25f) {
+                            if (pressedFolderId!=null) {
+                                openFolderId=pressedFolderId; screen=ShellScreen.FOLDER
+                            } else homeTap(x,y)
+                        }
                     }
                     ShellScreen.DRAWER -> {
-                        if (dy < -65f * designScale) {
-                            screen = ShellScreen.HOME
-                            invalidate()
-                        } else if (abs(dx) < 30f && abs(dy) < 30f) drawerTap(x, y)
+                        if (dy>58f && downY<760f) screen=ShellScreen.HOME
+                        else if (kotlin.math.abs(dx)<25f && kotlin.math.abs(dy)<25f) drawerTap(x,y)
+                    }
+                    ShellScreen.FAVORITES -> {
+                        if (dy>58f) screen=ShellScreen.HOME
+                        else if (kotlin.math.abs(dx)<25f && kotlin.math.abs(dy)<25f)
+                            hitFavoriteAction(x,y)?.let { appFor(it)?.let { app -> launch(app) } }
+                    }
+                    ShellScreen.FOLDER -> {
+                        if (dy>58f) { screen=ShellScreen.HOME; openFolderId=null }
+                        else if (kotlin.math.abs(dx)<25f && kotlin.math.abs(dy)<25f)
+                            pressedAction?.let { appFor(it)?.let { app -> launch(app) } }
                     }
                     ShellScreen.CONTROL -> {
-                        if (dy < -60f * designScale) {
-                            screen = ShellScreen.HOME
-                            invalidate()
-                        } else if (abs(dx) < 30f && abs(dy) < 30f) controlTap(x, y)
+                        if (dy < -58f) screen=ShellScreen.HOME
+                        else if (kotlin.math.abs(dx)<25f && kotlin.math.abs(dy)<25f) controlTap(x,y)
                     }
-                    ShellScreen.SETTINGS -> if (abs(dx) < 30f && abs(dy) < 30f) settingsTap(y)
-                    ShellScreen.ABOUT -> if (y < 120f || dy > 80f * designScale) {
-                        screen = ShellScreen.SETTINGS
-                        invalidate()
-                    }
+                    ShellScreen.SETTINGS -> if (kotlin.math.abs(dx)<25f && kotlin.math.abs(dy)<25f) settingsTap(y)
+                    ShellScreen.ABOUT -> if (y<120f || dy>70f) screen=ShellScreen.SETTINGS
                 }
-                return true
+                resetGesture(); invalidate(); return true
             }
-            MotionEvent.ACTION_CANCEL -> return true
+            MotionEvent.ACTION_CANCEL -> { resetGesture(); return true }
         }
         return true
     }
+
+    private fun resetGesture() {
+        pressedAction=null
+        pressedFolderId=null
+        pressedSource=null
+        draggingAction=null
+    }
+
 }
