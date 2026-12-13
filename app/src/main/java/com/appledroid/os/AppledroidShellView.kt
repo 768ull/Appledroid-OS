@@ -119,6 +119,17 @@ class AppledroidShellView @JvmOverloads constructor(
             if (darkMode) c("#35FFFFFF") else c("#B5FFFFFF"))
     }
 
+    private fun drawSearchGlyph(canvas: Canvas, x: Float, y: Float, color: Int) {
+        ink.shader = null
+        ink.color = color
+        ink.style = Paint.Style.STROKE
+        ink.strokeWidth = 2.2f
+        canvas.drawCircle(x, y, 7f, ink)
+        ink.strokeCap = Paint.Cap.ROUND
+        canvas.drawLine(x+5f, y+5f, x+11f, y+11f, ink)
+        ink.style = Paint.Style.FILL
+    }
+
     private fun drawStatus(canvas: Canvas) {
         val fg = if (darkMode) Color.WHITE else c("#17213B")
         label(canvas, timeFormatter.format(Date()), 24f, 29f, 13f, fg, true)
@@ -133,16 +144,256 @@ class AppledroidShellView @JvmOverloads constructor(
 
     private fun drawAppIcon(canvas: Canvas, app: ShellApp, centerX: Float, top: Float, size: Float = 54f) {
         val half = size / 2f
-        ink.shader = LinearGradient(centerX - half, top, centerX + half, top + size,
-            app.startColor, app.endColor, Shader.TileMode.CLAMP)
-        canvas.drawRoundRect(centerX - half, top, centerX + half, top + size, 17f, 17f, ink)
+        val bounds = android.graphics.RectF(centerX - half, top, centerX + half, top + size)
+
+        // Soft depth, polished gradient and a fine highlight around every app tile.
         ink.shader = null
-        rounded(canvas, centerX - half + 1f, top + 1f, centerX + half - 1f, top + size - 1f,
-            16f, Color.TRANSPARENT, c("#35FFFFFF"), 1f)
-        centerLabel(canvas, app.symbol, centerX, top + size * 0.66f,
-            if (app.symbol.length > 1) 21f else 29f, Color.WHITE, true)
+        ink.style = Paint.Style.FILL
+        ink.color = c("#30030A18")
+        canvas.drawRoundRect(bounds.left, bounds.top + 2f, bounds.right, bounds.bottom + 2f, 18f, 18f, ink)
+
+        ink.shader = LinearGradient(
+            bounds.left, bounds.top, bounds.right, bounds.bottom,
+            app.startColor, app.endColor, Shader.TileMode.CLAMP
+        )
+        canvas.drawRoundRect(bounds, 17f, 17f, ink)
+        ink.shader = null
+
+        ink.color = c("#22FFFFFF")
+        canvas.drawRoundRect(bounds.left + 1f, bounds.top + 1f, bounds.right - 1f,
+            bounds.top + size * 0.43f, 16f, 16f, ink)
+        ink.color = c("#48FFFFFF")
+        ink.style = Paint.Style.STROKE
+        ink.strokeWidth = 1f
+        canvas.drawRoundRect(bounds.left + 0.8f, bounds.top + 0.8f,
+            bounds.right - 0.8f, bounds.bottom - 0.8f, 16.5f, 16.5f, ink)
+        ink.style = Paint.Style.FILL
+
+        val save = canvas.save()
+        canvas.translate(bounds.left, bounds.top)
+        canvas.scale(size / 72f, size / 72f)
+        drawAppGlyph(canvas, app.action)
+        canvas.restoreToCount(save)
+        ink.shader = null
+        ink.style = Paint.Style.FILL
     }
 
+    private fun drawAppGlyph(canvas: Canvas, action: String) {
+        val p = ink
+        p.shader = null
+        p.alpha = 255
+        p.color = Color.WHITE
+        p.style = Paint.Style.FILL
+        p.strokeWidth = 5f
+        p.strokeCap = Paint.Cap.ROUND
+        p.strokeJoin = Paint.Join.ROUND
+
+        when (action) {
+            "phone" -> {
+                val handset = android.graphics.Path().apply {
+                    moveTo(20f, 12f)
+                    cubicTo(16f, 12f, 12f, 16f, 13f, 21f)
+                    cubicTo(16f, 40f, 32f, 56f, 51f, 59f)
+                    cubicTo(56f, 60f, 60f, 56f, 60f, 52f)
+                    lineTo(59f, 47f)
+                    cubicTo(58f, 43f, 51f, 40f, 47f, 42f)
+                    lineTo(42f, 46f)
+                    cubicTo(34f, 43f, 29f, 38f, 26f, 30f)
+                    lineTo(30f, 25f)
+                    cubicTo(32f, 21f, 29f, 15f, 25f, 13f)
+                    close()
+                }
+                canvas.drawPath(handset, p)
+            }
+            "messages" -> {
+                canvas.drawRoundRect(10f, 13f, 62f, 51f, 15f, 15f, p)
+                val tail = android.graphics.Path().apply {
+                    moveTo(22f, 47f); lineTo(17f, 61f); lineTo(36f, 49f); close()
+                }
+                canvas.drawPath(tail, p)
+                p.color = c("#3478D7")
+                canvas.drawCircle(24f, 32f, 3f, p)
+                canvas.drawCircle(36f, 32f, 3f, p)
+                canvas.drawCircle(48f, 32f, 3f, p)
+            }
+            "photos" -> {
+                val petals = intArrayOf(
+                    c("#FF595E"), c("#FFCA3A"), c("#8AC926"),
+                    c("#20C4B5"), c("#3987FF"), c("#B66DFF")
+                )
+                for (i in 0..5) {
+                    val save = canvas.save()
+                    canvas.rotate(i * 60f, 36f, 36f)
+                    p.color = petals[i]
+                    canvas.drawOval(30f, 7f, 42f, 35f, p)
+                    canvas.restoreToCount(save)
+                }
+                p.color = Color.WHITE
+                canvas.drawCircle(36f, 36f, 7f, p)
+            }
+            "camera" -> {
+                p.color = Color.WHITE
+                canvas.drawRoundRect(9f, 21f, 63f, 57f, 9f, 9f, p)
+                canvas.drawRoundRect(21f, 15f, 39f, 25f, 4f, 4f, p)
+                p.color = c("#5366C7")
+                canvas.drawCircle(37f, 39f, 13f, p)
+                p.color = c("#263A83")
+                canvas.drawCircle(37f, 39f, 9f, p)
+                p.color = c("#91E4FF")
+                canvas.drawCircle(33f, 35f, 3.2f, p)
+                p.color = c("#E9F8FF")
+                canvas.drawCircle(48f, 29f, 2f, p)
+            }
+            "music" -> {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 5.5f
+                val note = android.graphics.Path().apply {
+                    moveTo(45f, 15f); lineTo(45f, 49f)
+                    cubicTo(45f, 56f, 37f, 61f, 30f, 57f)
+                    cubicTo(24f, 54f, 26f, 47f, 32f, 44f)
+                    cubicTo(36f, 42f, 41f, 43f, 45f, 46f)
+                    moveTo(45f, 17f); lineTo(58f, 13f); lineTo(58f, 23f); lineTo(45f, 27f)
+                }
+                canvas.drawPath(note, p)
+                p.style = Paint.Style.FILL
+                p.color = c("#FFD9F1")
+                canvas.drawCircle(32f, 51f, 4f, p)
+            }
+            "files" -> {
+                val folder = android.graphics.Path().apply {
+                    moveTo(9f, 21f); quadTo(9f, 16f, 14f, 16f)
+                    lineTo(29f, 16f); lineTo(35f, 23f); lineTo(58f, 23f)
+                    quadTo(63f, 23f, 63f, 28f); lineTo(63f, 53f)
+                    quadTo(63f, 58f, 58f, 58f); lineTo(14f, 58f)
+                    quadTo(9f, 58f, 9f, 53f); close()
+                }
+                canvas.drawPath(folder, p)
+                p.color = c("#9BE4FF")
+                canvas.drawRoundRect(13f, 31f, 59f, 53f, 5f, 5f, p)
+                p.color = c("#EAFBFF")
+                canvas.drawRoundRect(17f, 36f, 55f, 39f, 1.5f, 1.5f, p)
+            }
+            "settings" -> {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 5.5f
+                for (i in 0..7) {
+                    val save = canvas.save()
+                    canvas.rotate(i * 45f, 36f, 36f)
+                    canvas.drawLine(36f, 7f, 36f, 17f, p)
+                    canvas.restoreToCount(save)
+                }
+                p.style = Paint.Style.FILL
+                canvas.drawCircle(36f, 36f, 22f, p)
+                p.color = c("#667C9A")
+                canvas.drawCircle(36f, 36f, 9f, p)
+                p.color = c("#DCEBFF")
+                canvas.drawCircle(36f, 36f, 5f, p)
+            }
+            "browser" -> {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 4f
+                canvas.drawCircle(36f, 36f, 25f, p)
+                canvas.drawOval(25f, 11f, 47f, 61f, p)
+                canvas.drawLine(12f, 36f, 60f, 36f, p)
+                p.style = Paint.Style.FILL
+                val needle = android.graphics.Path().apply {
+                    moveTo(48f, 20f); lineTo(40f, 43f); lineTo(25f, 52f)
+                    lineTo(33f, 29f); close()
+                }
+                p.color = c("#FFEBF1")
+                canvas.drawPath(needle, p)
+                p.color = c("#FFCF75")
+                canvas.drawCircle(36f, 36f, 3.5f, p)
+            }
+            "calendar" -> {
+                p.color = Color.WHITE
+                canvas.drawRoundRect(11f, 13f, 61f, 60f, 8f, 8f, p)
+                p.color = c("#F05E73")
+                canvas.drawRoundRect(11f, 13f, 61f, 29f, 8f, 8f, p)
+                p.color = c("#D94C68")
+                canvas.drawRect(11f, 22f, 61f, 29f, p)
+                p.color = c("#52617D")
+                for (x in 23..51 step 14) {
+                    canvas.drawRoundRect(x.toFloat(), 35f, x + 5f, 40f, 2f, 2f, p)
+                    canvas.drawRoundRect(x.toFloat(), 45f, x + 5f, 50f, 2f, 2f, p)
+                }
+                p.color = c("#F05E73")
+                canvas.drawRoundRect(23f, 45f, 28f, 50f, 2f, 2f, p)
+                p.color = c("#687A98")
+                canvas.drawRoundRect(23f, 7f, 28f, 19f, 2f, 2f, p)
+                canvas.drawRoundRect(44f, 7f, 49f, 19f, 2f, 2f, p)
+            }
+            "about" -> {
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 6f
+                val mark = android.graphics.Path().apply {
+                    moveTo(14f, 55f); lineTo(34f, 15f); quadTo(36f, 11f, 39f, 17f)
+                    lineTo(59f, 55f); moveTo(24f, 39f); lineTo(49f, 39f)
+                }
+                canvas.drawPath(mark, p)
+                p.style = Paint.Style.FILL
+                p.color = c("#91E9FF")
+                canvas.drawCircle(55f, 16f, 4f, p)
+            }
+        }
+        p.shader = null
+        p.style = Paint.Style.FILL
+        p.strokeWidth = 1f
+        p.alpha = 255
+    }
+
+    private fun drawControlGlyph(canvas: Canvas, kind: String, centerX: Float, centerY: Float) {
+        val p = ink
+        p.shader = null
+        p.color = Color.WHITE
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = 3.2f
+        p.strokeCap = Paint.Cap.ROUND
+        p.strokeJoin = Paint.Join.ROUND
+        when (kind) {
+            "wifi" -> {
+                for (r in listOf(9f, 17f, 25f)) {
+                    canvas.drawArc(centerX-r, centerY-r, centerX+r, centerY+r,
+                        225f, 90f, false, p)
+                }
+                p.style = Paint.Style.FILL
+                canvas.drawCircle(centerX, centerY+15f, 3f, p)
+            }
+            "bluetooth" -> {
+                val path = android.graphics.Path().apply {
+                    moveTo(centerX, centerY-17f); lineTo(centerX+12f, centerY-6f)
+                    lineTo(centerX-10f, centerY+13f); moveTo(centerX, centerY-17f)
+                    lineTo(centerX, centerY+18f); lineTo(centerX+12f, centerY+7f)
+                    lineTo(centerX-10f, centerY-12f)
+                }
+                canvas.drawPath(path, p)
+            }
+            "focus" -> {
+                p.style = Paint.Style.FILL
+                canvas.drawCircle(centerX, centerY, 13f, p)
+                p.color = c("#3C70C8")
+                canvas.drawCircle(centerX+7f, centerY-6f, 12f, p)
+            }
+            "appearance" -> {
+                canvas.drawCircle(centerX, centerY, 9f, p)
+                for (i in 0..7) {
+                    val save = canvas.save()
+                    canvas.rotate(i*45f, centerX, centerY)
+                    canvas.drawLine(centerX, centerY-15f, centerX, centerY-22f, p)
+                    canvas.restoreToCount(save)
+                }
+            }
+            else -> {
+                p.style = Paint.Style.FILL
+                canvas.drawRoundRect(centerX-12f, centerY-12f, centerX-2f, centerY-2f, 3f, 3f, p)
+                canvas.drawRoundRect(centerX+2f, centerY-12f, centerX+12f, centerY-2f, 3f, 3f, p)
+                canvas.drawRoundRect(centerX-12f, centerY+2f, centerX-2f, centerY+12f, 3f, 3f, p)
+                canvas.drawRoundRect(centerX+2f, centerY+2f, centerX+12f, centerY+12f, 3f, 3f, p)
+            }
+        }
+        p.style = Paint.Style.FILL
+        p.strokeWidth = 1f
+    }
     private fun drawHome(canvas: Canvas) {
         drawBackdrop(canvas)
         drawStatus(canvas)
@@ -173,7 +424,7 @@ class AppledroidShellView @JvmOverloads constructor(
 
         glass(canvas, 20f, 284f, 373f, 361f, 20f)
         rounded(canvas, 34f, 300f, 77f, 344f, 13f, c("#2D7DE0"))
-        centerLabel(canvas, "⌘", 55f, 329f, 23f, Color.WHITE, true)
+        drawControlGlyph(canvas, "control", 55f, 323f)
         label(canvas, "Central de Controle", 91f, 316f, 13f,
             if (darkMode) Color.WHITE else c("#17213B"), true)
         label(canvas, "Conexões, brilho e modo de foco", 91f, 338f, 10f,
@@ -199,8 +450,7 @@ class AppledroidShellView @JvmOverloads constructor(
         rounded(canvas, 20f, 660f, 373f, 710f, 18f,
             if (darkMode) c("#25FFFFFF") else c("#D5FFFFFF"),
             if (darkMode) c("#25FFFFFF") else c("#B8FFFFFF"))
-        centerLabel(canvas, "⌕", 48f, 693f, 26f,
-            if (darkMode) c("#BBD0EC") else c("#5F7597"))
+        drawSearchGlyph(canvas, 48f, 685f, if (darkMode) c("#BBD0EC") else c("#5F7597"))
         label(canvas, "Buscar aplicativos", 68f, 691f, 12f,
             if (darkMode) c("#BBD0EC") else c("#5F7597"))
 
@@ -224,8 +474,7 @@ class AppledroidShellView @JvmOverloads constructor(
         rounded(canvas, 20f, 126f, 373f, 174f, 17f,
             if (darkMode) c("#28FFFFFF") else c("#DFFFFFFF"),
             if (darkMode) c("#30FFFFFF") else c("#B8FFFFFF"))
-        centerLabel(canvas, "⌕", 47f, 157f, 25f,
-            if (darkMode) c("#BBD0EC") else c("#5F7597"))
+        drawSearchGlyph(canvas, 47f, 149f, if (darkMode) c("#BBD0EC") else c("#5F7597"))
         label(canvas, "Pesquisar na biblioteca", 68f, 156f, 12f,
             if (darkMode) c("#BBD0EC") else c("#5F7597"))
         val centers = floatArrayOf(62f, 152f, 241f, 331f)
@@ -248,7 +497,7 @@ class AppledroidShellView @JvmOverloads constructor(
         rounded(canvas, left, top, right, bottom, 20f,
             if (active) c("#3C70C8") else if (darkMode) c("#27FFFFFF") else c("#DFFFFFFF"),
             if (darkMode) c("#28FFFFFF") else c("#B8FFFFFF"))
-        centerLabel(canvas, symbol, left + 28f, top + 39f, 21f, Color.WHITE, true)
+        drawControlGlyph(canvas, symbol, left + 28f, top + 34f)
         label(canvas, title, left + 17f, top + 70f, 12f,
             if (darkMode || active) Color.WHITE else c("#1B2B48"), true)
         label(canvas, subtitle, left + 17f, top + 88f, 9f,
@@ -265,11 +514,11 @@ class AppledroidShellView @JvmOverloads constructor(
             if (darkMode) Color.WHITE else c("#17213B"), true)
         label(canvas, "Atalhos rápidos do Appledroid", 25f, 106f, 11f,
             if (darkMode) c("#AFC3E2") else c("#607694"))
-        controlTile(canvas, 20f, 135f, 188f, 245f, "⌁", "Wi-Fi", "Configurações de rede", true)
-        controlTile(canvas, 205f, 135f, 373f, 245f, "ᛒ", "Bluetooth", "Dispositivos próximos", false)
-        controlTile(canvas, 20f, 260f, 188f, 370f, "◌", "Modo de foco",
+        controlTile(canvas, 20f, 135f, 188f, 245f, "wifi", "Wi-Fi", "Configurações de rede", true)
+        controlTile(canvas, 205f, 135f, 373f, 245f, "bluetooth", "Bluetooth", "Dispositivos próximos", false)
+        controlTile(canvas, 20f, 260f, 188f, 370f, "focus", "Modo de foco",
             if (focusMode) "Ativado" else "Pausar distrações", focusMode)
-        controlTile(canvas, 205f, 260f, 373f, 370f, "◐", "Aparência",
+        controlTile(canvas, 205f, 260f, 373f, 370f, "appearance", "Aparência",
             if (darkMode) "Escura" else "Clara", darkMode)
         glass(canvas, 20f, 388f, 373f, 493f, 19f)
         label(canvas, "Brilho da tela", 39f, 419f, 13f,
